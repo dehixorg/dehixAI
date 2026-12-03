@@ -26,6 +26,10 @@ function renderText(r) {
   out.push(`Prompting style: ${r.style.name}`, `  ${r.style.explanation}`, ...r.style.tips.map(t => `  - ${t}`), '');
   out.push('Prompt length', `  Average words: ${m.averageWords}   Median: ${m.medianWords}`, `  Under 10 words: ${m.under10WordsPercent}%   Over 100 words: ${m.over100WordsPercent}%`, '');
   out.push('Habits', `  Question mark: ${m.questionPercent}%   Correction cues: ${m.correctionPercent}%`, `  Fenced code: ${m.codeBlockPercent}%   Prompts per conversation: ${m.averagePromptsPerConversation}`, '');
+  if (r.coding) {
+    const line = o => Object.entries(o).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}%`).join('   ') || 'none';
+    out.push('What you ask for', `  Task type: ${line(r.coding.kindPercent)}`, `  Languages: ${line(r.coding.languagePercent)}`, '');
+  }
   out.push('Prompts by hour', bars(m.byHour, Array.from({ length: 24 }, (_, i) => String(i))), '');
   out.push('Prompts by weekday', bars(m.byWeekday, WEEKDAYS), '');
   out.push('Tool comparison', table(

@@ -81,3 +81,52 @@ node cli/index.js analyze ./exports --out report.txt
 ```
 
 `npm run cli -- analyze <path>` works too, and `npm link` makes the `promptlens` command available globally. Supported inputs are the same as the web app: ChatGPT and Claude.ai `conversations.json`, Claude Code `.jsonl` sessions, and Gemini `MyActivity.json`. Output contains aggregates only, never prompt text. The CLI lives in `cli/` and mirrors the parsers and rules in `web/index.html`; if you change one, update the other.
+
+### Regular profiling (opt-in, local-first)
+
+```
+node cli/index.js consent grant        # shows exactly what is / is not collected, asks for YES
+node cli/index.js collect              # reads ~/.claude/projects (Claude Code logs) + any files you give it
+node cli/index.js profile              # your stored profile
+node cli/index.js history              # profile snapshot for every run
+node cli/index.js schedule install --time 18:00   # run collect daily (Task Scheduler / cron)
+node cli/index.js consent revoke       # stop everything and delete all local data
+```
+
+A safety filter runs on your computer first: prompts that are not about coding are dropped and only counted. For coding prompts only numbers are stored (word count, question mark, correction words, code block, hour, weekday). Prompt text and AI replies are never stored. Data lives in `~/.promptlens` (override with `PROMPTLENS_HOME`).
+
+### AI analysis with Groq (optional)
+
+```
+node cli/index.js insights --dry-run   # shows exactly what would be sent (numbers only)
+node cli/index.js insights             # needs GROQ_API_KEY
+```
+
+PowerShell: `$env:GROQ_API_KEY="your-key"`. Only the numeric profile is sent to Groq, never prompt text, file names or conversation IDs. Choose a model with `--model` or `GROQ_MODEL` (see console.groq.com/docs/models).
+
+## Team collector (consented, numbers-only upload)
+
+The public web app never receives data. The collector is a **separate** Fastify server for teams whose members opted in.
+
+```
+ADMIN_TOKEN=<long random secret> npm run collector       # starts on port 4000
+```
+
+Admin creates an invite and shares the token with the person (HTTPS only outside localhost):
+
+```
+curl -X POST http://localhost:4000/api/admin/invites -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" -d '{"name":"Asha"}'
+```
+
+The person runs, on their own computer:
+
+```
+node cli/index.js consent grant
+node cli/index.js connect --server https://your-server --token pl_...
+node cli/index.js sync            # collect + upload new rows
+node cli/index.js schedule install --time 18:00
+```
+
+Admin views results: `GET /api/admin/users` and `GET /api/admin/users/:id/profile` (Bearer ADMIN_TOKEN). People can delete their server data with `consent revoke` (calls `DELETE /api/me`).
+
+The server rejects any row with extra fields, so prompt text cannot be uploaded even by mistake. Storage is files (`COLLECTOR_DATA`, default a temp folder): use a real database and HTTPS hosting before production, because Vercel's disk is not persistent.

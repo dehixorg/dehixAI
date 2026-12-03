@@ -4,16 +4,32 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { detect, features, buildReport, sampleRows } = require('./lib/analyze');
 const { renderText } = require('./lib/render');
+const consent = require('./lib/consent');
+const agent = require('./lib/collect');
+const schedule = require('./lib/schedule');
+const insights = require('./lib/insights');
+const remote = require('./lib/remote');
 
 const HELP = `PromptLens CLI: local prompt analytics for ChatGPT, Claude.ai, Claude Code and Gemini exports.
 
 Usage:
-  promptlens analyze <file|folder>... [options]
-  promptlens sample [options]
+  promptlens analyze <file|folder>... [options]   One-off report, nothing is saved
+  promptlens sample [options]                     Report on fictional data
+  promptlens consent grant|revoke|status          Opt in / out (revoke deletes all local data)
+  promptlens collect [file|folder]...             Add new coding prompts to your local profile
+  promptlens profile [--json]                     Show your stored profile
+  promptlens history                              Show how your profile changed run by run
+  promptlens insights [--dry-run] [--model <name>]  AI analysis of your numbers via Groq (needs GROQ_API_KEY)
+  promptlens connect --server <url> --token <token>   Link to a team server (asks you to confirm)
+  promptlens sync                                 collect + upload new numbers (what the schedule runs)
+  promptlens schedule install|remove [--time HH:MM] [--dry-run]   Run collect daily
 
 Options:
   --json           Print the aggregate report as JSON instead of text
   --out <file>     Write the report to a file instead of the terminal
+  --yes            Skip the consent question (consent grant)
+  --quiet          Print nothing except errors (for scheduled runs)
+  --no-auto        collect: do not scan ~/.claude/projects
   -h, --help       Show this help
   -v, --version    Show version
 
@@ -35,14 +51,22 @@ function collect(target, found = []) {
 }
 
 function parseArgs(argv) {
-  const opts = { json: false, out: null, help: false, version: false, positional: [] };
+  const opts = { json: false, out: null, help: false, version: false, yes: false, quiet: false, noAuto: false, dryRun: false, time: '18:00', positional: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--json') opts.json = true;
     else if (a === '--out' || a === '-o') {
       opts.out = argv[++i];
       if (!opts.out) throw new Error('--out needs a file name.');
-    } else if (a === '-h' || a === '--help') opts.help = true;
+    } else if (a === '--yes') opts.yes = true;
+    else if (a === '--quiet') opts.quiet = true;
+    else if (a === '--no-auto') opts.noAuto = true;
+    else if (a === '--dry-run') opts.dryRun = true;
+    else if (a === '--server') { opts.server = argv[++i]; if (!opts.server) throw new Error('--server needs a URL.'); }
+    else if (a === '--token') { opts.token = argv[++i]; if (!opts.token) throw new Error('--token needs a value.'); }
+    else if (a === '--model') { opts.model = argv[++i]; if (!opts.model) throw new Error('--model needs a name.'); }
+    else if (a === '--time') { opts.time = argv[++i]; if (!opts.time) throw new Error('--time needs HH:MM.'); }
+    else if (a === '-h' || a === '--help') opts.help = true;
     else if (a === '-v' || a === '--version') opts.version = true;
     else if (a.startsWith('-')) throw new Error(`Unknown option: ${a}`);
     else opts.positional.push(a);
@@ -50,11 +74,94 @@ function parseArgs(argv) {
   return opts;
 }
 
-function main(argv) {
+async function main(argv) {
   const opts = parseArgs(argv);
   if (opts.version) { console.log(require('../package.json').version); return 0; }
   const [command, ...targets] = opts.positional;
   if (opts.help || !command) { process.stdout.write(HELP); return opts.help ? 0 : 1; }
+
+  const say = text => { if (!opts.quiet) console.log(text); };
+  const emit = text => { if (opts.out) { fs.writeFileSync(opts.out, text); console.error(`Written to ${opts.out}`); } else process.stdout.write(text); };
+
+  if (command === 'consent') {
+    const action = targets[0];
+    if (action === 'status') {
+      const c = consent.status();
+      const k = remote.connection();
+      say(c ? `Consent granted on ${c.grantedAt}. ${k ? `Connected to ${k.server}.` : 'Not connected: nothing leaves this computer.'}` : 'No consent on file. Nothing is collected.');
+      return 0;
+    }
+    if (action === 'revoke') {
+      const deleted = await remote.deleteMe();
+      schedule.remove(); consent.revoke();
+      say('Consent revoked. Schedule removed and all local data deleted.');
+      if (deleted === true) say('The team server was asked to delete your data and confirmed.');
+      if (deleted === false) console.error('Could not reach the team server to delete your uploaded data. Ask the team to delete it.');
+      return 0;
+    }
+    if (action === 'grant') {
+      say(consent.describe());
+      if (!opts.yes) {
+        const rl = require('node:readline/promises').createInterface({ input: process.stdin, output: process.stdout });
+        const answer = await rl.question('Type YES to agree: ');
+        rl.close();
+        if (answer.trim() !== 'YES') { console.error('Not agreed. Nothing was enabled.'); return 1; }
+      }
+      consent.grant();
+      say('Consent saved. Run "promptlens collect" to build your profile.');
+      return 0;
+    }
+    throw new Error('Use: consent grant | revoke | status');
+  }
+
+  if (command === 'collect') {
+    const stats = agent.collect({ paths: targets, auto: !opts.noAuto });
+    stats.errors.forEach(e => console.error(`Skipped: ${e}`));
+    say(`Scanned ${stats.filesScanned} files (${stats.filesUnchanged} unchanged). Kept ${stats.kept} coding prompts; dropped ${stats.excludedNonCoding} non-coding and ${stats.duplicates} duplicates.`);
+    return 0;
+  }
+  if (command === 'connect') {
+    if (!opts.server || !opts.token) throw new Error('Use: connect --server <https://...> --token <token>');
+    if (!opts.yes) {
+      const rl = require('node:readline/promises').createInterface({ input: process.stdin, output: process.stdout });
+      const answer = await rl.question(`After this, your numbers and labels (never prompt text) are sent to ${opts.server}.\nType YES to connect: `);
+      rl.close();
+      if (answer.trim() !== 'YES') { console.error('Not connected. Nothing leaves this computer.'); return 1; }
+    }
+    say(`Connected to ${await remote.connect(opts.server, opts.token)}. Run "promptlens sync" or schedule it.`);
+    return 0;
+  }
+  if (command === 'sync') {
+    const stats = agent.collect({ paths: targets, auto: !opts.noAuto });
+    stats.errors.forEach(e => console.error(`Skipped: ${e}`));
+    const up = await remote.upload();
+    say(`Kept ${stats.kept} new coding prompts (dropped ${stats.excludedNonCoding} non-coding). ${up.skipped ? 'Not connected, nothing uploaded.' : `Uploaded ${up.sent} rows.`}`);
+    return 0;
+  }
+  if (command === 'profile') {
+    const report = agent.profile();
+    emit(opts.json ? JSON.stringify(report, null, 2) + '\n' : renderText(report));
+    return 0;
+  }
+  if (command === 'history') {
+    const h = agent.history();
+    emit(opts.json ? JSON.stringify(h, null, 2) + '\n' : (h.length ? h.map(r => `${r.at}  +${r.newPrompts} new  total ${r.prompts}  style ${r.style}  avgWords ${r.averageWords}  corrections ${r.correctionPercent}%`).join('\n') + '\n' : 'No runs yet.\n'));
+    return 0;
+  }
+  if (command === 'insights') {
+    const payload = insights.buildPayload(agent.profile());
+    if (opts.dryRun) { emit(`This is everything that would be sent to Groq (numbers only):\n${JSON.stringify(payload, null, 2)}\n`); return 0; }
+    console.error('Sending aggregate numbers (no prompt text) to Groq...');
+    const result = await insights.analyze(agent.profile(), { apiKey: process.env.GROQ_API_KEY, model: opts.model });
+    emit(opts.json ? JSON.stringify(result, null, 2) + '\n' : insights.renderInsights(result));
+    return 0;
+  }
+  if (command === 'schedule') {
+    const action = targets[0];
+    if (action === 'install') { say(schedule.install(opts.time, { dryRun: opts.dryRun })); return 0; }
+    if (action === 'remove') { say(schedule.remove()); return 0; }
+    throw new Error('Use: schedule install | remove');
+  }
 
   let rows = [];
   if (command === 'sample') {
@@ -90,9 +197,7 @@ function main(argv) {
   return 0;
 }
 
-try {
-  process.exitCode = main(process.argv.slice(2));
-} catch (error) {
+main(process.argv.slice(2)).then(code => { process.exitCode = code; }, error => {
   console.error(`Error: ${error.message}`);
   process.exitCode = 1;
-}
+});

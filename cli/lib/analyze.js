@@ -2,6 +2,7 @@
 // Core analysis for the PromptLens CLI. Mirrors the parsers and rules in web/index.html.
 // Only aggregates leave this module: raw prompt text is dropped after features() runs.
 
+const { codingBreakdown } = require('./coding');
 const SOURCES = ['ChatGPT', 'Claude.ai', 'Claude Code', 'Gemini'];
 
 function textBlocks(value) {
@@ -180,6 +181,7 @@ function buildReport(rows) {
     totals,
     perTool: SOURCES.filter(s => rows.some(p => p.source === s)).map(source => ({ source, ...summarize(rows.filter(p => p.source === source)) })),
     style: styleFor(totals),
+    coding: codingBreakdown(rows),
   };
 }
 
