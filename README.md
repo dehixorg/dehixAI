@@ -82,18 +82,27 @@ node cli/index.js analyze ./exports --out report.txt
 
 `npm run cli -- analyze <path>` works too, and `npm link` makes the `promptlens` command available globally. Supported inputs are the same as the web app: ChatGPT and Claude.ai `conversations.json`, Claude Code `.jsonl` sessions, and Gemini `MyActivity.json`. Output contains aggregates only, never prompt text. The CLI lives in `cli/` and mirrors the parsers and rules in `web/index.html`; if you change one, update the other.
 
-### Regular profiling (opt-in, local-first)
+### Regular profiling (opt-in, local-first, per app)
 
 ```
-node cli/index.js consent grant        # shows exactly what is / is not collected, asks for YES
-node cli/index.js collect              # reads ~/.claude/projects (Claude Code logs) + any files you give it
+node cli/index.js consent grant        # tick each app, then type YES
+node cli/index.js collect              # reads only the apps you ticked, plus any files you give it
 node cli/index.js profile              # your stored profile
 node cli/index.js history              # profile snapshot for every run
 node cli/index.js schedule install --time 18:00   # run collect daily (Task Scheduler / cron)
+node cli/index.js consent status       # which apps are ticked
 node cli/index.js consent revoke       # stop everything and delete all local data
 ```
 
-A safety filter runs on your computer first: prompts that are not about coding are dropped and only counted. For coding prompts only numbers are stored (word count, question mark, correction words, code block, hour, weekday). Prompt text and AI replies are never stored. Data lives in `~/.promptlens` (override with `PROMPTLENS_HOME`).
+**Consent box.** `consent grant` lists each supported coding app and asks `Allow PromptLens to read Claude Code on this computer? [y/N]`, then asks for `YES`. Decline everything and nothing is enabled; `collect` refuses to run. Scripts can use `consent grant --yes --app claude-code`.
+
+**Filtering is per app.** Only ticked coding apps are opened, and every prompt you typed in them is counted. General-purpose apps (ChatGPT, Claude.ai chat, Gemini) can never be ticked, and their exports are skipped even if you pass them by hand. The per-prompt keyword filter applies only to files you pass in manually. Tradeoff: a non-coding prompt typed inside a coding app is still counted, as numbers only. Sub-agent prompts, `[Request interrupted]` lines and slash-command wrappers are not counted as your prompts.
+
+**What is stored** (numbers and labels only): word count, question mark, correction words, code block, date, hour, weekday, a task label, a language label, hashed conversation id. No prompt text, no AI replies, no file or project names. Files in `~/.promptlens` (override with `PROMPTLENS_HOME`) are private to your user (0700/0600).
+
+**Supported apps:** Claude Code only (`~/.claude/projects`, or `CLAUDE_CONFIG_DIR`/`CLAUDE_PROJECTS_DIR`). Other coding apps are not guessed: add one in `cli/lib/apps.js` (registry) and `cli/lib/analyze.js` (parser) once its log format is confirmed. Claude Code deletes old session logs after a retention period (30 days by default), so keep the daily schedule on to build a long history.
+
+**Version 3 consent.** Consent now records the apps ticked and discloses that the date is collected. Anyone who consented before must run `consent grant` again.
 
 ### AI analysis with Groq (optional)
 

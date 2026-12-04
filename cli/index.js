@@ -9,14 +9,31 @@ const agent = require('./lib/collect');
 const schedule = require('./lib/schedule');
 const insights = require('./lib/insights');
 const remote = require('./lib/remote');
+const apps = require('./lib/apps');
+
+// Asks one question on one shared line reader, so piped input (several answers at once) is not lost.
+// If input ends (piped stdin, Ctrl+D) the answer is '' instead of hanging.
+let reader = null;
+function ask(question) {
+  if (!reader) {
+    const rl = require('node:readline').createInterface({ input: process.stdin, terminal: process.stdin.isTTY });
+    reader = { rl, lines: [], waiting: null, closed: false };
+    rl.on('line', l => { if (reader.waiting) { const w = reader.waiting; reader.waiting = null; w(l.trim()); } else reader.lines.push(l.trim()); });
+    rl.on('close', () => { reader.closed = true; if (reader.waiting) { const w = reader.waiting; reader.waiting = null; w(''); } });
+  }
+  process.stdout.write(question);
+  if (reader.lines.length) return Promise.resolve(reader.lines.shift());
+  if (reader.closed) return Promise.resolve('');
+  return new Promise(resolve => { reader.waiting = resolve; });
+}
 
 const HELP = `PromptLens CLI: local prompt analytics for ChatGPT, Claude.ai, Claude Code and Gemini exports.
 
 Usage:
   promptlens analyze <file|folder>... [options]   One-off report, nothing is saved
   promptlens sample [options]                     Report on fictional data
-  promptlens consent grant|revoke|status          Opt in / out (revoke deletes all local data)
-  promptlens collect [file|folder]...             Add new coding prompts to your local profile
+  promptlens consent grant|revoke|status          Tick the apps PromptLens may read / stop and delete everything
+  promptlens collect [file|folder]...             Read your ticked apps and add new prompts to your local profile
   promptlens profile [--json]                     Show your stored profile
   promptlens history                              Show how your profile changed run by run
   promptlens insights [--dry-run] [--model <name>]  AI analysis of your numbers via Groq (needs GROQ_API_KEY)
@@ -27,14 +44,15 @@ Usage:
 Options:
   --json           Print the aggregate report as JSON instead of text
   --out <file>     Write the report to a file instead of the terminal
-  --yes            Skip the consent question (consent grant)
+  --app <id>       consent grant: tick an app without asking (repeatable; with --yes). Ids: ${apps.supportedIds().join(', ')}
+  --yes            Skip the confirmation question (consent grant needs --app with it)
   --quiet          Print nothing except errors (for scheduled runs)
-  --no-auto        collect: do not scan ~/.claude/projects
+  --no-auto        collect: do not read the ticked apps, only the files you pass
   -h, --help       Show this help
   -v, --version    Show version
 
 Input: unzipped exports (.json / .jsonl). Folders are searched recursively.
-Privacy: files are read locally, nothing is sent anywhere, and only aggregates are output.
+Privacy: only apps you tick are read, locally. Nothing is sent anywhere unless you connect, and only numbers are stored or output.
 `;
 
 function collect(target, found = []) {
@@ -51,7 +69,7 @@ function collect(target, found = []) {
 }
 
 function parseArgs(argv) {
-  const opts = { json: false, out: null, help: false, version: false, yes: false, quiet: false, noAuto: false, dryRun: false, time: '18:00', positional: [] };
+  const opts = { apps: [], json: false, out: null, help: false, version: false, yes: false, quiet: false, noAuto: false, dryRun: false, time: '18:00', positional: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--json') opts.json = true;
@@ -60,6 +78,7 @@ function parseArgs(argv) {
       if (!opts.out) throw new Error('--out needs a file name.');
     } else if (a === '--yes') opts.yes = true;
     else if (a === '--quiet') opts.quiet = true;
+    else if (a === '--app') { const v = argv[++i]; if (!v) throw new Error('--app needs an app id.'); opts.apps.push(v); }
     else if (a === '--no-auto') opts.noAuto = true;
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--server') { opts.server = argv[++i]; if (!opts.server) throw new Error('--server needs a URL.'); }
@@ -88,7 +107,11 @@ async function main(argv) {
     if (action === 'status') {
       const c = consent.status();
       const k = remote.connection();
-      say(c ? `Consent granted on ${c.grantedAt}. ${k ? `Connected to ${k.server}.` : 'Not connected: nothing leaves this computer.'}` : 'No consent on file. Nothing is collected.');
+      let ticked = '';
+      try { ticked = consent.grantedApps().map(id => apps.SUPPORTED[id].label).join(', '); } catch {}
+      say(c && ticked ? `Consent granted on ${c.grantedAt} for: ${ticked}. ${k ? `Connected to ${k.server}.` : 'Not connected: nothing leaves this computer.'}`
+        : c ? 'Consent on file is out of date or has no app ticked. Run "promptlens consent grant". Nothing is collected.'
+        : 'No consent on file. Nothing is collected.');
       return 0;
     }
     if (action === 'revoke') {
@@ -101,13 +124,25 @@ async function main(argv) {
     }
     if (action === 'grant') {
       say(consent.describe());
-      if (!opts.yes) {
-        const rl = require('node:readline/promises').createInterface({ input: process.stdin, output: process.stdout });
-        const answer = await rl.question('Type YES to agree: ');
-        rl.close();
-        if (answer.trim() !== 'YES') { console.error('Not agreed. Nothing was enabled.'); return 1; }
+      let chosen = [];
+      if (opts.apps.length) {
+        chosen = opts.apps; // validated by consent.grant()
+      } else if (opts.yes) {
+        throw new Error(`With --yes, name the apps: --app ${apps.supportedIds()[0]}`);
+      } else {
+        say('Tick the apps PromptLens may read on this computer (anything you do not tick is never opened):');
+        for (const id of apps.supportedIds()) {
+          const a = apps.SUPPORTED[id];
+          if ((await ask(`  Allow PromptLens to read ${a.label} on this computer? [y/N] `)).toLowerCase().startsWith('y')) chosen.push(id);
+        }
+        say(`  (${apps.NEVER.map(n => n.label).join(', ')} are general-purpose apps: never read, and cannot be ticked.)`);
+        if (!chosen.length) { console.error('No app ticked. Nothing was enabled.'); return 1; }
       }
-      consent.grant();
+      if (!opts.yes) {
+        const answer = await ask(`You ticked: ${chosen.map(id => apps.SUPPORTED[id]?.label || id).join(', ')}.\nType YES to confirm: `);
+        if (answer !== 'YES') { console.error('Not agreed. Nothing was enabled.'); return 1; }
+      }
+      consent.grant(chosen);
       say('Consent saved. Run "promptlens collect" to build your profile.');
       return 0;
     }
@@ -117,16 +152,14 @@ async function main(argv) {
   if (command === 'collect') {
     const stats = agent.collect({ paths: targets, auto: !opts.noAuto });
     stats.errors.forEach(e => console.error(`Skipped: ${e}`));
-    say(`Scanned ${stats.filesScanned} files (${stats.filesUnchanged} unchanged). Kept ${stats.kept} coding prompts; dropped ${stats.excludedNonCoding} non-coding and ${stats.duplicates} duplicates.`);
+    say(`Scanned ${stats.filesScanned} files (${stats.filesUnchanged} unchanged). Kept ${stats.kept} coding prompts; dropped ${stats.excludedNonCoding} non-coding and ${stats.duplicates} duplicates.${stats.skippedGeneralApp ? ` Ignored ${stats.skippedGeneralApp} file(s) from general-purpose apps (never read).` : ''}`);
     return 0;
   }
   if (command === 'connect') {
     if (!opts.server || !opts.token) throw new Error('Use: connect --server <https://...> --token <token>');
     if (!opts.yes) {
-      const rl = require('node:readline/promises').createInterface({ input: process.stdin, output: process.stdout });
-      const answer = await rl.question(`After this, your numbers and labels (never prompt text) are sent to ${opts.server}.\nType YES to connect: `);
-      rl.close();
-      if (answer.trim() !== 'YES') { console.error('Not connected. Nothing leaves this computer.'); return 1; }
+      const answer = await ask(`After this, your numbers and labels (never prompt text) are sent to ${opts.server}.\nType YES to connect: `);
+      if (answer !== 'YES') { console.error('Not connected. Nothing leaves this computer.'); return 1; }
     }
     say(`Connected to ${await remote.connect(opts.server, opts.token)}. Run "promptlens sync" or schedule it.`);
     return 0;
@@ -197,7 +230,9 @@ async function main(argv) {
   return 0;
 }
 
-main(process.argv.slice(2)).then(code => { process.exitCode = code; }, error => {
+const finish = () => { if (reader) reader.rl.close(); };
+main(process.argv.slice(2)).then(code => { finish(); process.exitCode = code; }, error => {
+  finish();
   console.error(`Error: ${error.message}`);
   process.exitCode = 1;
 });

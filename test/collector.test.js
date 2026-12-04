@@ -79,7 +79,7 @@ test('end to end: real CLI -> consent -> connect -> sync -> server profile -> re
   const line = (content, ts) => JSON.stringify({ type: 'user', sessionId: 's1', timestamp: ts, message: { role: 'user', content } });
   fs.writeFileSync(input, [line('TypeError in src/app.js, fix this again', '2026-01-05T10:00:00Z'), line('my wife and I had a breakup talk about my therapist', '2026-01-05T11:00:00Z')].join('\n'));
 
-  await cli('consent', 'grant', '--yes', '--quiet');
+  await cli('consent', 'grant', '--yes', '--app', 'claude-code', '--quiet');
   await assert.rejects(cli('connect', '--server', 'http://example.com', '--token', token, '--yes'), /https/);
   await assert.rejects(cli('connect', '--server', address, '--token', 'pl_wrong', '--yes'), /401|not accepted/);
   await cli('connect', '--server', address, '--token', token, '--yes', '--quiet');
