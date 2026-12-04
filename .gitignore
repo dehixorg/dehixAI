@@ -5,3 +5,7 @@ node_modules/
 !.env.example
 npm-debug.log*
 test-session.jsonl
+desktop/node_modules/
+desktop/dist/
+desktop/core/
+desktop/build/

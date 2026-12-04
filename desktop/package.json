@@ -1,0 +1,27 @@
+{
+  "name": "promptlens-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "PromptLens desktop app: tick the coding apps you allow, then it runs quietly in the background",
+  "main": "main.js",
+  "author": "PromptLens",
+  "scripts": {
+    "sync-core": "node scripts/sync-core.js",
+    "start": "npm run sync-core && electron .",
+    "dist": "npm run sync-core && electron-builder --win --publish never",
+    "dist:mac": "npm run sync-core && electron-builder --mac --publish never"
+  },
+  "devDependencies": {
+    "electron": "^39.0.0",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "org.promptlens.desktop",
+    "productName": "PromptLens",
+    "files": ["main.js", "preload.js", "renderer/**", "core/**", "build/icon.png", "package.json"],
+    "directories": { "output": "dist", "buildResources": "build" },
+    "win": { "target": "nsis", "icon": "build/icon.png" },
+    "mac": { "target": "dmg", "icon": "build/icon.png", "category": "public.app-category.developer-tools" },
+    "nsis": { "oneClick": false, "perMachine": false, "allowToChangeInstallationDirectory": true, "deleteAppDataOnUninstall": false }
+  }
+}

@@ -104,6 +104,28 @@ node cli/index.js consent revoke       # stop everything and delete all local da
 
 **Version 3 consent.** Consent now records the apps ticked and discloses that the date is collected. Anyone who consented before must run `consent grant` again.
 
+### Desktop app (no terminal for the user)
+
+A small Electron app in `desktop/` wraps the same code. The user sees a window with one checkbox per supported app and an **I consent** button (disabled until something is ticked). Unticked apps are never opened. After consent it checks every 15 minutes from the system tray, keeps going for months, and the window offers **Pause**, **Check now**, **Change apps** and **Delete everything**. Closing the window keeps it running in the tray; "Start when I sign in" is an explicit, unticked-by-default choice. It shares `~/.promptlens` with the CLI, so numbers-only storage and the 0600 permissions are identical.
+
+Run it while developing (Node 22+):
+
+```
+cd desktop
+npm install
+npm start
+```
+
+Build the Windows installer (run this on Windows):
+
+```
+cd desktop
+npm install
+npm run dist          # creates desktop/dist/PromptLens Setup 1.0.0.exe
+```
+
+The installer is unsigned, so Windows SmartScreen shows "Windows protected your PC" (More info, then Run anyway) until you add a code-signing certificate. `npm run dist:mac` builds a macOS .dmg on a Mac. The window only loads local files from a private `app://` scheme under a strict Content-Security-Policy, has no Node access, and talks to the app through eight fixed functions. Logic lives in `cli/lib/service.js` and is covered by `test/service.test.js`.
+
 ### AI analysis with Groq (optional)
 
 ```

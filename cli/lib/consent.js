@@ -6,7 +6,7 @@ const apps = require('./apps');
 const SCOPE = {
   version: 3, // bumped: consent is now per app and discloses the date. Everyone must re-grant.
   collects: [
-    'Only from apps you tick below: every prompt you typed in that app is counted',
+    'Only from apps you tick: every prompt you typed in that app is counted',
     'For each prompt: word count, has a question mark, has correction words, has a code block',
     'When you typed it: the date, hour and weekday',
     'A task label (debug, build, test...) and a language label (js, py...) per prompt',
